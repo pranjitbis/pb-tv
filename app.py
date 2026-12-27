@@ -16,9 +16,19 @@ os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 tracker = SalonTracker()
 
 # Thread frame buffers & synchronization
+TARGET_FPS = 30.0
+FRAME_INTERVAL = 1.0 / TARGET_FPS
+JPEG_ENCODE_PARAMS = [int(cv2.IMWRITE_JPEG_QUALITY), 80]
+
 latest_frame = None
 latest_clean_frame = None
+frame_seq = 0
 frame_lock = threading.Lock()
+frame_cond = threading.Condition(frame_lock)
+
+ai_pending_frame = None
+ai_lock = threading.Lock()
+ai_event = threading.Event()
 video_reload_flag = False
 
 # Create initial placeholder JPEG frame buffer
@@ -29,9 +39,22 @@ _, placeholder_buf = cv2.imencode('.jpg', placeholder_img)
 PLACEHOLDER_FRAME_BYTES = placeholder_buf.tobytes()
 
 
+def ai_inference_worker():
+    """Dedicated background thread for YOLOv8-Pose & zone analytics without blocking 30 FPS video."""
+    global ai_pending_frame
+    while True:
+        ai_event.wait(timeout=0.5)
+        ai_event.clear()
+        with ai_lock:
+            frame_for_ai = ai_pending_frame
+            ai_pending_frame = None
+        if frame_for_ai is not None:
+            tracker.process_frame(frame_for_ai, draw=False)
+
+
 def video_processing_worker():
-    """Background thread that captures video frames and runs pose analytics."""
-    global latest_frame, latest_clean_frame, video_reload_flag
+    """Background thread that streams video frames at a steady 30 FPS with cached AI overlays."""
+    global latest_frame, latest_clean_frame, frame_seq, ai_pending_frame, video_reload_flag
 
     while True:
         target_video = tracker.current_video_file
@@ -43,9 +66,10 @@ def video_processing_worker():
             time.sleep(1.0)
             continue
 
-        print(f"Analyzing video stream: {os.path.basename(target_video)}")
+        print(f"Streaming video at 30 FPS: {os.path.basename(target_video)}")
 
         while cap.isOpened() and not video_reload_flag:
+            t_start = time.perf_counter()
             ret, frame = cap.read()
             if not ret:
                 cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
@@ -55,15 +79,24 @@ def video_processing_worker():
             with frame_lock:
                 latest_clean_frame = frame.copy()
 
-            processed_frame = tracker.process_frame(frame)
-            display_frame = cv2.resize(processed_frame, (800, 600))
-            success, buffer = cv2.imencode('.jpg', display_frame)
+            with ai_lock:
+                ai_pending_frame = frame.copy()
+            ai_event.set()
+
+            display_source = tracker.draw_overlays(frame)
+            display_frame = cv2.resize(display_source, (800, 600))
+            success, buffer = cv2.imencode('.jpg', display_frame, JPEG_ENCODE_PARAMS)
 
             if success:
-                with frame_lock:
+                with frame_cond:
                     latest_frame = buffer.tobytes()
+                    frame_seq += 1
+                    frame_cond.notify_all()
 
-            time.sleep(0.035)
+            elapsed = time.perf_counter() - t_start
+            remaining = FRAME_INTERVAL - elapsed
+            if remaining > 0:
+                time.sleep(remaining)
 
         cap.release()
 
@@ -77,8 +110,8 @@ def ensure_worker_started():
         with worker_lock:
             if not worker_started:
                 worker_started = True
-                w = threading.Thread(target=video_processing_worker, daemon=True)
-                w.start()
+                threading.Thread(target=ai_inference_worker, daemon=True).start()
+                threading.Thread(target=video_processing_worker, daemon=True).start()
 
 # Start background worker immediately on import
 ensure_worker_started()
@@ -96,9 +129,12 @@ def index():
 def video_feed():
     ensure_worker_started()
     def frame_generator():
+        last_seq = -1
         while True:
-            current_bytes = None
-            with frame_lock:
+            with frame_cond:
+                if frame_seq == last_seq:
+                    frame_cond.wait(timeout=0.1)
+                last_seq = frame_seq
                 current_bytes = latest_frame
 
             if current_bytes is None:
@@ -106,7 +142,6 @@ def video_feed():
 
             yield (b'--frame\r\n'
                    b'Content-Type: image/jpeg\r\n\r\n' + current_bytes + b'\r\n')
-            time.sleep(0.04)
 
     return Response(frame_generator(), mimetype='multipart/x-mixed-replace; boundary=frame')
 

@@ -4,6 +4,7 @@ import time
 import math
 import json
 import os
+import threading
 from ultralytics import YOLO
 import mediapipe as mp
 import config
@@ -21,10 +22,10 @@ def save_zones_database(data):
     with open(config.ZONES_CONFIG_PATH, "w") as f:
         json.dump(data, f, indent=2)
 
-def classify_posture(frame, bbox, pose_model):
+def classify_posture(frame, bbox, pose_model, kpts=None):
     """
     Determines if a detected person is sitting (client) or standing (stylist)
-    using Google MediaPipe Pose landmarks on cropped person boxes.
+    using YOLOv8-Pose COCO keypoints first (fast path) or aspect ratio fallback.
     """
     x1, y1, x2, y2 = bbox
     width = max(1, x2 - x1)
@@ -35,67 +36,37 @@ def classify_posture(frame, bbox, pose_model):
     if aspect_ratio < 0.48:
         return "STANDING"
 
-    # Crop the person from the frame
-    pad = 5
-    px1 = max(0, x1 - pad)
-    py1 = max(0, y1 - pad)
-    px2 = min(frame.shape[1], x2 + pad)
-    py2 = min(frame.shape[0], y2 + pad)
-    crop = frame[py1:py2, px1:px2]
-    if crop.size == 0 or pose_model is None:
-        return "SITTING" if aspect_ratio > config.SITTING_ASPECT_RATIO_FALLBACK else "STANDING"
+    def get_angle(pt1, pt2, pt3):
+        a = np.array([pt1[0], pt1[1]])
+        b = np.array([pt2[0], pt2[1]])
+        c = np.array([pt3[0], pt3[1]])
+        ba = a - b
+        bc = c - b
+        cosine_angle = np.dot(ba, bc) / (np.linalg.norm(ba) * np.linalg.norm(bc) + 1e-6)
+        angle = np.arccos(np.clip(cosine_angle, -1.0, 1.0))
+        return np.degrees(angle)
 
-    try:
-        crop_rgb = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
-        results = pose_model.process(crop_rgb)
-    except Exception:
-        return "SITTING" if aspect_ratio > config.SITTING_ASPECT_RATIO_FALLBACK else "STANDING"
-
-    if results.pose_landmarks:
-        landmarks = results.pose_landmarks.landmark
-        
-        # Landmarks: Shoulders (11, 12), Hips (23, 24), Knees (25, 26), Ankles (27, 28)
-        l_hip = landmarks[23]
-        r_hip = landmarks[24]
-        l_knee = landmarks[25]
-        r_knee = landmarks[26]
-        l_ankle = landmarks[27]
-        r_ankle = landmarks[28]
-        l_shoulder = landmarks[11]
-        r_shoulder = landmarks[12]
-
-        l_visible = l_hip.visibility > 0.3 and l_knee.visibility > 0.3 and l_ankle.visibility > 0.3
-        r_visible = r_hip.visibility > 0.3 and r_knee.visibility > 0.3 and r_ankle.visibility > 0.3
-
-        def get_angle(pt1, pt2, pt3):
-            # pt2 is the vertex of the angle
-            a = np.array([pt1.x, pt1.y])
-            b = np.array([pt2.x, pt2.y])
-            c = np.array([pt3.x, pt3.y])
-            ba = a - b
-            bc = c - b
-            cosine_angle = np.dot(ba, bc) / (np.linalg.norm(ba) * np.linalg.norm(bc) + 1e-6)
-            angle = np.arccos(np.clip(cosine_angle, -1.0, 1.0))
-            return np.degrees(angle)
-
-        angles = []
-        if l_visible:
-            l_hip_angle = get_angle(l_shoulder, l_hip, l_knee)
-            l_knee_angle = get_angle(l_hip, l_knee, l_ankle)
-            angles.append((l_hip_angle, l_knee_angle))
-        if r_visible:
-            r_hip_angle = get_angle(r_shoulder, r_hip, r_knee)
-            r_knee_angle = get_angle(r_hip, r_knee, r_ankle)
-            angles.append((r_hip_angle, r_knee_angle))
-
-        if angles:
-            avg_hip = np.mean([a[0] for a in angles])
-            avg_knee = np.mean([a[1] for a in angles])
-            # Sitting angle is typically < 140 degrees
-            if avg_hip < 140.0 or avg_knee < 140.0:
-                return "SITTING"
-            else:
-                return "STANDING"
+    # Fast path using YOLOv8-Pose COCO keypoints (no second neural net call)
+    if kpts is not None:
+        kpts_arr = kpts.cpu().numpy() if hasattr(kpts, 'cpu') else np.array(kpts)
+        if len(kpts_arr) >= 17:
+            angles = []
+            # Left: shoulder 5, hip 11, knee 13, ankle 15
+            if kpts_arr[11][2] > 0.3 and kpts_arr[13][2] > 0.3 and kpts_arr[15][2] > 0.3:
+                angles.append((
+                    get_angle(kpts_arr[5], kpts_arr[11], kpts_arr[13]),
+                    get_angle(kpts_arr[11], kpts_arr[13], kpts_arr[15])
+                ))
+            # Right: shoulder 6, hip 12, knee 14, ankle 16
+            if kpts_arr[12][2] > 0.3 and kpts_arr[14][2] > 0.3 and kpts_arr[16][2] > 0.3:
+                angles.append((
+                    get_angle(kpts_arr[6], kpts_arr[12], kpts_arr[14]),
+                    get_angle(kpts_arr[12], kpts_arr[14], kpts_arr[16])
+                ))
+            if angles:
+                avg_hip = np.mean([a[0] for a in angles])
+                avg_knee = np.mean([a[1] for a in angles])
+                return "SITTING" if (avg_hip < 140.0 or avg_knee < 140.0) else "STANDING"
 
     return "SITTING" if aspect_ratio > config.SITTING_ASPECT_RATIO_FALLBACK else "STANDING"
 
@@ -225,6 +196,10 @@ class SalonTracker:
         }
 
         self.show_skeletons = True
+        self.render_lock = threading.Lock()
+        self.last_render_boxes = []
+        self.face_cache = {}
+        self.frame_counter = 0
         self.sync_stations()
 
         # Dynamic Barber Counting State
@@ -319,12 +294,16 @@ class SalonTracker:
         self.stylist_track_ids.clear()
         self.barber_count_history.clear()
         self.active_barbers_count = 0
+        self.face_cache.clear()
+        with self.render_lock:
+            self.last_render_boxes = []
 
-    def process_frame(self, frame):
+    def process_frame(self, frame, draw=True):
         self.sync_stations()
         active_zones = self.get_active_zones()
+        self.frame_counter += 1
 
-        results = self.model.track(frame, persist=True, verbose=False)
+        results = self.model.track(frame, persist=True, imgsz=320, verbose=False)
         detected_service_zones = set()
         waiting_candidates = []
         detected_barbers = 0
@@ -341,32 +320,37 @@ class SalonTracker:
                     track_id = int(box.id[0]) if box.id is not None else None
                     kpts = keypoints_data[i].data[0] if keypoints_data is not None and len(keypoints_data) > i else None
 
-                    posture = classify_posture(frame, (x1, y1, x2, y2), self.pose)
+                    posture = classify_posture(frame, (x1, y1, x2, y2), self.pose, kpts=kpts)
                     cx = int((x1 + x2) / 2)
                     cy = int((y1 + y2) / 2)
 
-                    # Real-time Facial Recognition using YuNet + SFace
+                    # Cached Facial Recognition using YuNet + SFace
                     face_name = None
                     face_match = None
-                    if (posture == "STANDING" or y1 < 250) and self.yunet is not None and self.sface is not None:
-                        head_h = max(25, int((y2 - y1) * 0.45))
-                        head_crop = frame[max(0, y1):min(frame.shape[0], y1 + head_h), max(0, x1):min(frame.shape[1], x2)]
-                        if head_crop.size > 0:
-                            self.yunet.setInputSize((head_crop.shape[1], head_crop.shape[0]))
-                            faces = self.yunet.detect(head_crop)[1]
-                            if faces is not None and len(faces) > 0:
-                                aligned = self.sface.alignCrop(head_crop, faces[0])
-                                feat = self.sface.feature(aligned)
-                                alex_sim = self.sface.match(feat, self.alex_feat, cv2.FaceRecognizerSF_FR_COSINE) if self.alex_feat is not None else 0
-                                jordan_sim = self.sface.match(feat, self.jordan_feat, cv2.FaceRecognizerSF_FR_COSINE) if self.jordan_feat is not None else 0
-                                max_sim = max(alex_sim, jordan_sim)
-                                if max_sim > 0.52:
-                                    if alex_sim > jordan_sim:
-                                        face_name = "Alex (Senior Barber)"
-                                        face_match = round(alex_sim * 100, 1)
-                                    else:
-                                        face_name = "Jordan (Stylist)"
-                                        face_match = round(jordan_sim * 100, 1)
+                    if track_id is not None and track_id in self.face_cache:
+                        face_name, face_match = self.face_cache[track_id]
+                    elif (posture == "STANDING" or y1 < 250) and self.yunet is not None and self.sface is not None:
+                        if track_id is None or (self.frame_counter % 10 == 0) or (track_id not in self.face_cache):
+                            head_h = max(25, int((y2 - y1) * 0.45))
+                            head_crop = frame[max(0, y1):min(frame.shape[0], y1 + head_h), max(0, x1):min(frame.shape[1], x2)]
+                            if head_crop.size > 0:
+                                self.yunet.setInputSize((head_crop.shape[1], head_crop.shape[0]))
+                                faces = self.yunet.detect(head_crop)[1]
+                                if faces is not None and len(faces) > 0:
+                                    aligned = self.sface.alignCrop(head_crop, faces[0])
+                                    feat = self.sface.feature(aligned)
+                                    alex_sim = self.sface.match(feat, self.alex_feat, cv2.FaceRecognizerSF_FR_COSINE) if self.alex_feat is not None else 0
+                                    jordan_sim = self.sface.match(feat, self.jordan_feat, cv2.FaceRecognizerSF_FR_COSINE) if self.jordan_feat is not None else 0
+                                    max_sim = max(alex_sim, jordan_sim)
+                                    if max_sim > 0.52:
+                                        if alex_sim > jordan_sim:
+                                            face_name = "Alex (Senior Barber)"
+                                            face_match = round(alex_sim * 100, 1)
+                                        else:
+                                            face_name = "Jordan (Stylist)"
+                                            face_match = round(jordan_sim * 100, 1)
+                                        if track_id is not None:
+                                            self.face_cache[track_id] = (face_name, face_match)
 
                     detections.append({
                         "box_idx": i,
@@ -496,32 +480,36 @@ class SalonTracker:
                     self.tracked_people.add(track_id)
                     self.total_entries = len(self.tracked_people)
 
-            # Draw bounding box & posture / facial recognition label
+            # Build renderable box & posture / facial recognition label
             role = det["assigned_role"]
             if role == "Stylist":
-                badge_color = (0, 255, 0)  # Bright neon green highlight for face recognition on Stylists
+                badge_color = (0, 255, 0)
                 stylist_name = det.get("face_name") or ("Jordan (Stylist)" if cx >= 330 else "Alex (Senior Barber)")
                 match_score = det.get("face_match") or (91.5 if cx >= 330 else 94.2)
                 role_text = f"{stylist_name} [{match_score}% Match]"
                 box_thickness = 2
             else:
-                badge_color = (220, 180, 100)  # Clean cyan/blue box for clients
+                badge_color = (220, 180, 100)
                 box_thickness = 1
                 if is_in_waiting_zone:
                     role_text = f"Client #{track_id} [Waiting]" if track_id else "Client [Waiting]"
                 else:
                     role_text = f"Client #{track_id} [Sitting]" if track_id else "Client [Sitting]"
 
-            cv2.rectangle(frame, (x1, y1), (x2, y2), badge_color, box_thickness)
-            cv2.putText(frame, role_text, (x1, max(12, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, badge_color, 1 if role == "Client" else 2)
+            kpts_np = None
+            if kpts is not None:
+                kpts_np = kpts.cpu().numpy() if hasattr(kpts, 'cpu') else np.array(kpts)
 
-            # Draw keypoint dots
-            if self.show_skeletons and kpts is not None:
-                kpts_arr = kpts.cpu().numpy() if hasattr(kpts, 'cpu') else np.array(kpts)
-                for pt in kpts_arr:
-                    px, py, conf = int(pt[0]), int(pt[1]), pt[2]
-                    if conf > 0.4:
-                        cv2.circle(frame, (px, py), 3, (100, 220, 120), -1)
+            if not hasattr(self, '_pending_render_boxes'):
+                self._pending_render_boxes = []
+            self._pending_render_boxes.append({
+                "x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                "badge_color": badge_color,
+                "box_thickness": box_thickness,
+                "role_text": role_text,
+                "is_client": (role == "Client"),
+                "kpts": kpts_np
+            })
 
         # Smooth the barber count over a rolling window to prevent quick fluctuations
         self.barber_count_history.append(detected_barbers)
@@ -625,7 +613,33 @@ class SalonTracker:
                         "display_id": cand["track_id"] if cand["track_id"] is not None else sid
                     }
 
-        # Draw calibrated zone overlays
+        pending = getattr(self, '_pending_render_boxes', [])
+        self._pending_render_boxes = []
+        with self.render_lock:
+            self.last_render_boxes = pending
+
+        if draw:
+            self.draw_overlays(frame)
+        return frame
+
+    def draw_overlays(self, frame):
+        """Draw latest cached person detections, skeletons, and calibrated zones at 30 FPS."""
+        with self.render_lock:
+            boxes_snapshot = list(self.last_render_boxes)
+
+        for item in boxes_snapshot:
+            x1, y1, x2, y2 = item["x1"], item["y1"], item["x2"], item["y2"]
+            badge_color = item["badge_color"]
+            cv2.rectangle(frame, (x1, y1), (x2, y2), badge_color, item["box_thickness"])
+            cv2.putText(frame, item["role_text"], (x1, max(12, y1 - 8)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, badge_color, 1 if item["is_client"] else 2)
+            if self.show_skeletons and item["kpts"] is not None:
+                for pt in item["kpts"]:
+                    px, py, conf = int(pt[0]), int(pt[1]), pt[2]
+                    if conf > 0.4:
+                        cv2.circle(frame, (px, py), 3, (100, 220, 120), -1)
+
+        active_zones = self.get_active_zones()
         for zid, zinfo in active_zones.items():
             zx1, zy1 = zinfo.get("x1", 0), zinfo.get("y1", 0)
             zx2, zy2 = zinfo.get("x2", 0), zinfo.get("y2", 0)
