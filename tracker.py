@@ -345,6 +345,8 @@ class SalonTracker:
 
         # Step 0: Match seated Waiting Lounge clients FIRST so adjacent service zones never steal them
         for det in detections:
+            if det.get("assigned_role") == "Stylist":
+                continue
             x1, y1, x2, y2 = det["x1"], det["y1"], det["x2"], det["y2"]
             cx, cy = det["cx"], det["cy"]
             box_h = y2 - y1
@@ -354,7 +356,8 @@ class SalonTracker:
                     continue
                 zx1, zy1 = zinfo.get("x1", 0), zinfo.get("y1", 0)
                 zx2, zy2 = zinfo.get("x2", 0), zinfo.get("y2", 0)
-                if zx1 <= cx <= zx2 and zy1 <= cy <= zy2 and box_h < 185:
+                # Seated bench clients are far in background (small height, sitting posture, feet near bench y2)
+                if zx1 <= cx <= zx2 and zy1 <= cy <= zy2 and box_h < 145 and y2 <= zy2 + 15 and det["posture"] == "SITTING":
                     det["assigned_role"] = "Client"
                     det["posture"] = "SITTING"
                     det["in_waiting"] = True
@@ -393,23 +396,25 @@ class SalonTracker:
 
                 stylist_det["assigned_role"] = "Stylist"
                 stylist_det["posture"] = "STANDING"
+                stylist_det["in_service_zone"] = True
                 if stylist_det["track_id"] is not None:
                     self.stylist_track_ids.add(stylist_det["track_id"])
 
                 for c in client_dets:
                     c["assigned_role"] = "Client"
                     c["posture"] = "SITTING"
+                    c["in_service_zone"] = True
                 detected_service_zones.add(zid)
 
             elif len(zone_dets) == 1:
                 det = zone_dets[0]
+                det["in_service_zone"] = True
                 box_h = det["y2"] - det["y1"]
-                # Tall box or standing -> Stylist; smaller seated box -> Client
+                # Tall box or standing -> Stylist/Cleaner (chair is empty, do NOT mark occupied)
                 if box_h > 210 or det["posture"] == "STANDING":
                     det["assigned_role"] = "Stylist"
                     if det["track_id"] is not None:
                         self.stylist_track_ids.add(det["track_id"])
-                    detected_service_zones.add(zid)
                 else:
                     det["assigned_role"] = "Client"
                     det["posture"] = "SITTING"
@@ -437,8 +442,14 @@ class SalonTracker:
                     overlap_area = overlap_x * overlap_y
                     box_area = max(1, (x2 - x1) * (y2 - y1))
                     in_zone = (zx1 <= cx <= zx2 and zy1 <= cy <= zy2) or (overlap_area / box_area > 0.15)
+                    box_h = y2 - y1
 
-                    if in_zone and det.get("assigned_role") != "Stylist":
+                    if (
+                        in_zone
+                        and det.get("assigned_role") != "Stylist"
+                        and not det.get("in_service_zone")
+                        and (det.get("in_waiting") or (box_h < 145 and y2 <= zy2 + 15))
+                    ):
                         det["assigned_role"] = "Client"
                         det["posture"] = "SITTING"
                         det["face_name"] = None
@@ -498,13 +509,54 @@ class SalonTracker:
                 "kpts": kpts_np
             })
 
+        # Zoomed ROI pass on waiting lounge to catch partially occluded / small background bench sitters
+        fh, fw = frame.shape[:2]
+        for zid, zinfo in active_zones.items():
+            ztype = zinfo.get("type", "service" if "station" in zid or "chair" in zid else "waiting")
+            if ztype != "waiting":
+                continue
+            zx1 = max(0, int(zinfo.get("x1", 0)))
+            zy1 = max(0, int(zinfo.get("y1", 0)))
+            zx2 = min(fw, int(zinfo.get("x2", fw)))
+            zy2 = min(fh, int(zinfo.get("y2", fh)))
+            crop_y1 = max(0, zy1 - 15)
+            if zx2 - zx1 < 40 or zy2 - crop_y1 < 40:
+                continue
+            crop = frame[crop_y1:zy2, zx1:zx2]
+            crop_up = cv2.resize(crop, ((zx2 - zx1) * 2, (zy2 - crop_y1) * 2))
+            roi_res = self.model.predict(crop_up, imgsz=320, conf=0.25, iou=0.45, verbose=False)
+            if roi_res and roi_res[0].boxes is not None:
+                for rb in roi_res[0].boxes:
+                    rx1, ry1, rx2, ry2 = map(int, rb.xyxy[0])
+                    ox1, oy1 = zx1 + rx1 // 2, crop_y1 + ry1 // 2
+                    ox2, oy2 = zx1 + rx2 // 2, crop_y1 + ry2 // 2
+                    rw, rh = ox2 - ox1, oy2 - oy1
+                    rcx, rcy = (ox1 + ox2) // 2, (oy1 + oy2) // 2
+                    # Bench sitters have head near top of waiting zone (oy1 <= zy1 + 30) and narrow width
+                    if oy1 > zy1 + 30 or rw > 75 or rh < 35:
+                        continue
+                    # Skip if this is the exact same box as a tall foreground Stylist/service person
+                    is_foreground = any(
+                        (d.get("assigned_role") == "Stylist" or d.get("in_service_zone"))
+                        and abs(d["x1"] - ox1) < 18 and abs(d["y1"] - oy1) < 18 and (d["y2"] - d["y1"]) > 145
+                        for d in detections
+                    )
+                    if is_foreground:
+                        continue
+                    # Skip if already matched to a waiting_candidate
+                    if any(math.hypot(rcx - c["cx"], rcy - c["cy"]) < 28 for c in waiting_candidates):
+                        continue
+                    waiting_candidates.append({"cx": rcx, "cy": rcy, "track_id": None})
+            break
+
         # Smooth the barber count over a rolling window to prevent quick fluctuations
         self.barber_count_history.append(detected_barbers)
         if len(self.barber_count_history) > 30:
             self.barber_count_history.pop(0)
         self.active_barbers_count = min(max(1, len(self.stylist_track_ids)), len(self.stations_state))
 
-        # Update styling station occupancy states
+        # Update styling station occupancy states (time-based vacancy so cleaning doesn't keep chair occupied)
+        now_ts = time.time()
         staff_keys = list(self.staff_profiles.keys())
         for idx, (zid, st) in enumerate(self.stations_state.items()):
             staff_id = staff_keys[idx % len(staff_keys)]
@@ -513,25 +565,29 @@ class SalonTracker:
             if is_detected:
                 st["streak_occupied"] += 1
                 st["streak_vacant"] = 0
+                st["last_client_seen"] = now_ts
             else:
                 st["streak_vacant"] += 1
                 st["streak_occupied"] = 0
 
             if st["status"] == "Vacant":
-                if st["streak_occupied"] >= config.STATION_OCCUPIED_STREAK:
+                if st["streak_occupied"] >= 3:
                     st["status"] = "Occupied"
-                    st["occupancy_start"] = time.time()
+                    st["occupancy_start"] = now_ts
+                    st["last_client_seen"] = now_ts
                     self.staff_profiles[staff_id]["status"] = "Servicing"
                     self.staff_profiles[staff_id]["current_chair"] = zid
-                    self.staff_profiles[staff_id]["service_start"] = time.time()
+                    self.staff_profiles[staff_id]["service_start"] = now_ts
             else:
-                if st["streak_vacant"] >= config.STATION_VACANT_STREAK:
+                last_seen = st.get("last_client_seen") or st.get("occupancy_start") or now_ts
+                if (now_ts - last_seen) >= 3.5:
                     st["status"] = "Vacant"
                     if st["occupancy_start"]:
-                        duration = time.time() - st["occupancy_start"]
+                        duration = now_ts - st["occupancy_start"]
                         if duration >= 4.0:
                             st["durations"].append(duration)
                     st["occupancy_start"] = None
+                    st["last_client_seen"] = None
                     self.staff_profiles[staff_id]["status"] = "Idle"
                     self.staff_profiles[staff_id]["current_chair"] = None
                     if self.staff_profiles[staff_id]["service_start"]:
@@ -571,12 +627,21 @@ class SalonTracker:
                     slot["track_id"] = cand["track_id"]
                     slot["display_id"] = cand["track_id"]
             else:
-                # Hold slot briefly during occlusion, drop after 6 seconds of absence
+                # Hold confirmed slots longer when a foreground person occludes their seat (45s vs 12s)
                 slot["missed"] += 1
-                if (time.time() - slot.get("last_seen", slot["start_time"])) >= 6.0:
-                    dur = time.time() - slot["start_time"]
-                    if dur >= 4.0:
-                        self.wait_durations.append(dur)
+                is_occluded = any(
+                    d["x1"] - 10 <= slot["cx"] <= d["x2"] + 10 and d["y1"] - 10 <= slot["cy"] <= d["y2"] + 10
+                    for d in detections
+                )
+                if slot["hits"] >= 3:
+                    max_absence = 6.0 if is_occluded else 2.5
+                else:
+                    max_absence = 1.0
+                if (time.time() - slot.get("last_seen", slot["start_time"])) >= max_absence:
+                    if slot["hits"] >= 3:
+                        dur = time.time() - slot["start_time"]
+                        if dur >= 4.0:
+                            self.wait_durations.append(dur)
                     del self.waiting_slots[slot_id]
 
         # Step 2: Initialize new slots for unmatched sitting candidates
@@ -589,6 +654,10 @@ class SalonTracker:
                 if not too_close:
                     sid = self.next_slot_id
                     self.next_slot_id += 1
+                    used_dids = {s.get("display_id") for s in self.waiting_slots.values()}
+                    did = cand["track_id"] if cand["track_id"] is not None else sid
+                    while did in used_dids:
+                        did += 1
                     now = time.time()
                     self.waiting_slots[sid] = {
                         "start_time": now,
@@ -598,7 +667,7 @@ class SalonTracker:
                         "missed": 0,
                         "hits": 1,
                         "track_id": cand["track_id"],
-                        "display_id": cand["track_id"] if cand["track_id"] is not None else sid
+                        "display_id": did
                     }
 
         pending = getattr(self, '_pending_render_boxes', [])
@@ -695,7 +764,7 @@ class SalonTracker:
                 "duration": round(time.time() - s["start_time"], 1)
             }
             for slot_id, s in sorted(self.waiting_slots.items())
-            if s["hits"] >= 1
+            if s["hits"] >= 3
         ]
         all_waits = list(self.wait_durations)
         for item in waiting_queue:
