@@ -10,4 +10,5 @@ __pycache__/
 !models/*.onnx
 venv/
 .venv/
+frontend/node_modules/
 
