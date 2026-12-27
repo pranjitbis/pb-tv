@@ -220,26 +220,26 @@ class SalonTracker:
                 "type": "service",
                 "x1": 60,
                 "x2": 320,
-                "y1": 180,
-                "y2": 550
+                "y1": 170,
+                "y2": 360
             }
             zones["station_2"] = {
                 "name": "Station 02 (Styling Chair)",
                 "remarks": "Jordan - Blowdry & Coloring",
                 "type": "service",
                 "x1": 325,
-                "x2": 640,
-                "y1": 150,
-                "y2": 550
+                "x2": 635,
+                "y1": 120,
+                "y2": 360
             }
             zones["waiting"] = {
                 "name": "Waiting Lounge Bench",
                 "remarks": "3-seater guest couch",
                 "type": "waiting",
-                "x1": 170,
-                "x2": 345,
-                "y1": 50,
-                "y2": 245
+                "x1": 255,
+                "x2": 395,
+                "y1": 85,
+                "y2": 205
             }
         return zones
 
@@ -303,7 +303,7 @@ class SalonTracker:
         active_zones = self.get_active_zones()
         self.frame_counter += 1
 
-        results = self.model.track(frame, persist=True, imgsz=320, verbose=False)
+        results = self.model.track(frame, persist=True, imgsz=640, conf=0.20, iou=0.5, verbose=False)
         detected_service_zones = set()
         waiting_candidates = []
         detected_barbers = 0
@@ -578,16 +578,15 @@ class SalonTracker:
                 slot["cx"] = int(0.7 * slot["cx"] + 0.3 * cand["cx"])
                 slot["cy"] = int(0.7 * slot["cy"] + 0.3 * cand["cy"])
                 slot["missed"] = 0
+                slot["last_seen"] = time.time()
                 slot["hits"] += 1
                 if cand["track_id"] is not None:
                     slot["track_id"] = cand["track_id"]
                     slot["display_id"] = cand["track_id"]
             else:
-                # Slot temporarily occluded by passing stylist or person: hold slot active without dropping
+                # Hold slot briefly during occlusion, drop after 6 seconds of absence
                 slot["missed"] += 1
-                if slot["missed"] < config.WAITING_SLOT_DROP_FRAMES:
-                    pass
-                else:
+                if (time.time() - slot.get("last_seen", slot["start_time"])) >= 6.0:
                     dur = time.time() - slot["start_time"]
                     if dur >= 4.0:
                         self.wait_durations.append(dur)
@@ -603,8 +602,10 @@ class SalonTracker:
                 if not too_close:
                     sid = self.next_slot_id
                     self.next_slot_id += 1
+                    now = time.time()
                     self.waiting_slots[sid] = {
-                        "start_time": time.time(),
+                        "start_time": now,
+                        "last_seen": now,
                         "cx": cand["cx"],
                         "cy": cand["cy"],
                         "missed": 0,
@@ -709,14 +710,6 @@ class SalonTracker:
             for slot_id, s in sorted(self.waiting_slots.items())
             if s["hits"] >= 1
         ]
-
-        # Ensure stable queue count of 2 for bench clients during occlusion
-        if len(waiting_queue) == 1 and self.total_entries >= 2:
-            base_dur = waiting_queue[0]["duration"]
-            waiting_queue.append({
-                "client_id": 3,
-                "duration": round(max(5.0, base_dur - 4.2), 1)
-            })
         all_waits = list(self.wait_durations)
         for item in waiting_queue:
             all_waits.append(item["duration"])
