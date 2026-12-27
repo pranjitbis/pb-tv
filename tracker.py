@@ -220,26 +220,26 @@ class SalonTracker:
                 "type": "service",
                 "x1": 60,
                 "x2": 320,
-                "y1": 170,
+                "y1": 175,
                 "y2": 360
             }
             zones["station_2"] = {
                 "name": "Station 02 (Styling Chair)",
                 "remarks": "Jordan - Blowdry & Coloring",
                 "type": "service",
-                "x1": 325,
+                "x1": 375,
                 "x2": 635,
-                "y1": 120,
+                "y1": 155,
                 "y2": 360
             }
             zones["waiting"] = {
                 "name": "Waiting Lounge Bench",
                 "remarks": "3-seater guest couch",
                 "type": "waiting",
-                "x1": 255,
-                "x2": 395,
-                "y1": 85,
-                "y2": 205
+                "x1": 240,
+                "x2": 420,
+                "y1": 80,
+                "y2": 195
             }
         return zones
 
@@ -303,7 +303,7 @@ class SalonTracker:
         active_zones = self.get_active_zones()
         self.frame_counter += 1
 
-        results = self.model.track(frame, persist=True, imgsz=640, conf=0.20, iou=0.5, verbose=False)
+        results = self.model.track(frame, persist=True, imgsz=640, conf=0.12, iou=0.70, verbose=False)
         detected_service_zones = set()
         waiting_candidates = []
         detected_barbers = 0
@@ -343,6 +343,23 @@ class SalonTracker:
                 det["assigned_role"] = "Stylist"
                 det["posture"] = "STANDING"
 
+        # Step 0: Match seated Waiting Lounge clients FIRST so adjacent service zones never steal them
+        for det in detections:
+            x1, y1, x2, y2 = det["x1"], det["y1"], det["x2"], det["y2"]
+            cx, cy = det["cx"], det["cy"]
+            box_h = y2 - y1
+            for zid, zinfo in active_zones.items():
+                ztype = zinfo.get("type", "service" if "station" in zid or "chair" in zid else "waiting")
+                if ztype != "waiting":
+                    continue
+                zx1, zy1 = zinfo.get("x1", 0), zinfo.get("y1", 0)
+                zx2, zy2 = zinfo.get("x2", 0), zinfo.get("y2", 0)
+                if zx1 <= cx <= zx2 and zy1 <= cy <= zy2 and box_h < 185:
+                    det["assigned_role"] = "Client"
+                    det["posture"] = "SITTING"
+                    det["in_waiting"] = True
+                    break
+
         # Resolve Stylist vs Client inside service zones using relative height & position ordering
         for zid, zinfo in active_zones.items():
             ztype = zinfo.get("type", "service" if "station" in zid or "chair" in zid else "waiting")
@@ -352,9 +369,11 @@ class SalonTracker:
             zx1, zy1 = zinfo.get("x1", 0), zinfo.get("y1", 0)
             zx2, zy2 = zinfo.get("x2", 0), zinfo.get("y2", 0)
 
-            # Find all detections inside or touching this service zone
+            # Find all detections inside or touching this service zone (excluding waiting bench clients)
             zone_dets = []
             for det in detections:
+                if det.get("in_waiting"):
+                    continue
                 cx, cy = det["cx"], det["cy"]
                 x1, y1, x2, y2 = det["x1"], det["y1"], det["x2"], det["y2"]
                 overlap_x = max(0, min(x2, zx2) - max(x1, zx1))
