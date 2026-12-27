@@ -3,77 +3,100 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Salon Intelligence Hub</title>
-    <!-- Google Fonts -->
+    <title>PB-TV | Spatial Intelligence &amp; Video Analytics</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;1,400&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <!-- Stylesheet -->
+    <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v={{ range(1, 10000) | random }}">
 </head>
 <body>
 
-    <header>
+    <header class="topbar">
         <div class="brand-section">
-            <div class="brand-icon"></div>
-            <h1>Salon Intelligence Hub</h1>
+            <div class="brand-mark" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="2" y="7" width="20" height="15" rx="2" ry="2"></rect>
+                    <polyline points="17 2 12 7 7 2"></polyline>
+                </svg>
+            </div>
+            <div class="brand-text">
+                <h1>PB-TV</h1>
+                <span class="brand-subtitle">Spatial Intelligence Hub</span>
+            </div>
         </div>
+
         <div class="header-actions">
-            <button class="btn-luxury" onclick="openCalibrationModal()">
-                <span>📍</span> Calibrate & Rename Zones
+            <button type="button" class="btn-secondary" onclick="openCalibrationModal()">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 20h9"></path>
+                    <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+                </svg>
+                <span>Calibrate Zones</span>
             </button>
-            <div class="active-status">
-                <div class="status-dot"></div>
-                <span>YOLOv8-Pose Dynamic AI Active</span>
+            <div class="live-pill" role="status" aria-live="polite">
+                <span class="status-dot" aria-hidden="true"></span>
+                <span>YOLOv8-Pose Active</span>
             </div>
         </div>
     </header>
 
     <main class="dashboard-container">
-        <!-- Left Side: Camera Monitoring -->
-        <section class="monitor-panel">
+        <!-- Left Column: Live Video Stream -->
+        <section class="monitor-panel" aria-label="Live Video Monitoring">
             <div class="card">
                 <div class="card-header">
-                    <span class="card-title">Live Tracking Camera Feed</span>
-                    <span class="card-subtitle" id="feed-meta">SKELETAL POSE ESTIMATION // 25 FPS</span>
+                    <div class="card-heading">
+                        <h2 class="card-title">Live Camera Feed</h2>
+                        <span class="card-subtitle" id="feed-meta">SKELETAL POSE ESTIMATION // 25 FPS</span>
+                    </div>
+                    <button type="button" class="btn-ghost" id="btn-toggle-skeletons" onclick="toggleSkeletons()" title="Toggle Pose Skeletons">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                            <circle cx="12" cy="12" r="3"></circle>
+                        </svg>
+                        <span>Pose Overlay</span>
+                    </button>
                 </div>
 
-                <!-- Video Controls & Switcher -->
                 <div class="video-controls-bar">
-                    <div style="display: flex; align-items: center; gap: 10px;">
-                        <span style="font-size: 11px; font-weight: 700; color: var(--text-muted); text-transform: uppercase;">Active Video:</span>
+                    <div class="control-group">
+                        <label for="video-select" class="control-label">Source Feed</label>
                         <select class="select-video-dropdown" id="video-select" onchange="onVideoSelectChanged()">
                             <!-- Dynamically populated -->
                         </select>
                     </div>
-                    <div style="display: flex; align-items: center; gap: 8px;">
-                        <input type="file" id="video-upload-input" accept="video/mp4" style="display: none;" onchange="onUploadVideo(event)">
-                        <button class="btn-luxury" onclick="document.getElementById('video-upload-input').click()">
-                            <span>⬆️</span> Upload Footage
+                    <div class="control-group">
+                        <input type="file" id="video-upload-input" accept="video/mp4" class="visually-hidden" onchange="onUploadVideo(event)">
+                        <button type="button" class="btn-secondary" onclick="document.getElementById('video-upload-input').click()">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                                <polyline points="17 8 12 3 7 8"></polyline>
+                                <line x1="12" y1="3" x2="12" y2="15"></line>
+                            </svg>
+                            <span>Upload Footage</span>
                         </button>
                     </div>
                 </div>
 
                 <div class="camera-feed-box">
-                    <img src="/video_feed" alt="Salon Video Processing Feed" id="video-stream">
+                    <img src="/video_feed" alt="PB-TV Live AI Video Processing Stream" id="video-stream">
                 </div>
             </div>
         </section>
 
-        <!-- Right Side: Metrics & Dashboards -->
-        <section class="analytics-panel">
-            <!-- Entry, Barber, Load, and Turnaround KPIs -->
+        <!-- Right Column: Telemetry & Analytics -->
+        <section class="analytics-panel" aria-label="Operational Telemetry">
             <div class="kpi-row">
                 <div class="kpi-box entries">
-                    <span class="kpi-title">Total Client Entries</span>
+                    <span class="kpi-title">Total Entries</span>
                     <span class="kpi-val" id="entries-count">0</span>
                 </div>
                 <div class="kpi-box barbers">
                     <span class="kpi-title">Active Stylists</span>
-                    <span class="kpi-val" id="barber-count">3</span>
+                    <span class="kpi-val" id="barber-count">0</span>
                 </div>
                 <div class="kpi-box load">
-                    <span class="kpi-title">Salon Load Factor</span>
+                    <span class="kpi-title">Floor Load</span>
                     <span class="kpi-val" id="load-factor">0%</span>
                 </div>
                 <div class="kpi-box turnaround">
@@ -82,11 +105,11 @@
                 </div>
             </div>
 
-            <!-- Stylist Stations -->
+            <!-- Styling Stations -->
             <div class="card">
-                <div class="card-header" style="margin-bottom: 18px;">
-                    <span class="card-title" style="font-size: 18px;">Styling Stations</span>
-                    <span class="card-subtitle">Custom Remarked Zones</span>
+                <div class="card-header">
+                    <h2 class="card-title">Active Stations</h2>
+                    <span class="card-subtitle">Calibrated Zones</span>
                 </div>
                 <div class="stations-list" id="stations-container">
                     <!-- Dynamically populated -->
@@ -95,18 +118,18 @@
 
             <!-- Waiting Lounge Registry -->
             <div class="card">
-                <div class="card-header" style="margin-bottom: 18px;">
-                    <span class="card-title" style="font-size: 18px;">Waiting Lounge Registry</span>
-                    <span class="card-subtitle">Live Queue & Wait Times</span>
+                <div class="card-header">
+                    <h2 class="card-title">Waiting Lounge</h2>
+                    <span class="card-subtitle">Live Queue &amp; Wait Time</span>
                 </div>
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-bottom: 20px;">
-                    <div style="background: #faf8f5; border: 1px solid #f3eae1; padding: 12px; border-radius: 10px; text-align: center;">
-                        <span style="font-size: 10px; font-weight: 700; color: var(--text-muted); text-transform: uppercase;">Currently Waiting</span>
-                        <div style="font-size: 22px; font-weight: 700; font-family: 'Playfair Display', serif;" id="waiting-count">0</div>
+                <div class="waiting-summary-grid">
+                    <div class="summary-tile">
+                        <span class="summary-label">Currently Waiting</span>
+                        <div class="summary-value" id="waiting-count">0</div>
                     </div>
-                    <div style="background: #faf8f5; border: 1px solid #f3eae1; padding: 12px; border-radius: 10px; text-align: center;">
-                        <span style="font-size: 10px; font-weight: 700; color: var(--text-muted); text-transform: uppercase;">Avg Wait Time</span>
-                        <div style="font-size: 22px; font-weight: 700; font-family: 'Playfair Display', serif;" id="waiting-avg">0s</div>
+                    <div class="summary-tile">
+                        <span class="summary-label">Avg Wait Time</span>
+                        <div class="summary-value" id="waiting-avg">0s</div>
                     </div>
                 </div>
                 <div class="barber-grid" id="waiting-container">
@@ -114,10 +137,11 @@
                 </div>
             </div>
 
-            <!-- Barber Service Timers -->
+            <!-- Stylist Activity Ledger -->
             <div class="card">
-                <div class="card-header" style="margin-bottom: 18px;">
-                    <span class="card-title" style="font-size: 18px;">Stylist Activity Ledger</span>
+                <div class="card-header">
+                    <h2 class="card-title">Stylist Activity Ledger</h2>
+                    <span class="card-subtitle">Service Timers</span>
                 </div>
                 <div class="barber-grid" id="barbers-container">
                     <!-- Stylist cards dynamically populated -->
@@ -126,61 +150,85 @@
         </section>
     </main>
 
-    <!-- Zone Calibration & Renaming Modal -->
-    <div class="modal-overlay" id="calib-modal">
+    <!-- Zone Calibration Modal -->
+    <div class="modal-overlay" id="calib-modal" role="dialog" aria-modal="true" aria-labelledby="calib-modal-title">
         <div class="modal-card">
-            <div style="display: flex; justify-content: space-between; align-items: center;">
+            <div class="modal-header">
                 <div>
-                    <h3 style="font-family: 'Playfair Display', serif; font-size: 22px; font-weight: 700;">Zone Calibration & Renaming Studio</h3>
-                    <p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">
-                        Rename stations, add remarks, configure zone types, and draw bounding boxes directly over the footage.
+                    <h3 id="calib-modal-title" class="modal-title">Zone Calibration Studio</h3>
+                    <p class="modal-desc">
+                        Configure zone names, remarks, and types, then drag bounding boxes directly over the camera frame.
                     </p>
                 </div>
-                <button class="btn-luxury" onclick="closeCalibrationModal()">✖ Close</button>
+                <button type="button" class="btn-ghost" onclick="closeCalibrationModal()" aria-label="Close calibration modal">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
+                    <span>Close</span>
+                </button>
             </div>
 
-            <!-- Controls bar -->
-            <div style="display: flex; justify-content: space-between; align-items: center; background: #faf8f5; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--border-salon);">
-                <div style="display: flex; gap: 8px;">
-                    <button class="btn-luxury" onclick="refreshCalibrationSnapshot()">📸 Refresh Snapshot</button>
-                    <button class="btn-luxury" id="btn-live-preview" onclick="toggleLivePreview()">▶ Live Stream Preview</button>
+            <div class="modal-toolbar">
+                <div class="toolbar-group">
+                    <button type="button" class="btn-secondary" onclick="refreshCalibrationSnapshot()">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polyline points="23 4 23 10 17 10"></polyline>
+                            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                        </svg>
+                        <span>Refresh Frame</span>
+                    </button>
+                    <button type="button" class="btn-secondary" id="btn-live-preview" onclick="toggleLivePreview()">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polygon points="5 3 19 12 5 21 5 3"></polygon>
+                        </svg>
+                        <span>Live Preview</span>
+                    </button>
                 </div>
-                <button class="btn-luxury" style="border-color: var(--luxury-green); color: var(--luxury-green);" onclick="addNewZone()">
-                    ➕ Add New Zone
+                <button type="button" class="btn-accent-outline" onclick="addNewZone()">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <line x1="12" y1="5" x2="12" y2="19"></line>
+                        <line x1="5" y1="12" x2="19" y2="12"></line>
+                    </svg>
+                    <span>Add Zone</span>
                 </button>
             </div>
 
             <div class="modal-grid">
-                <!-- Video Canvas -->
                 <div class="canvas-wrapper">
                     <canvas id="calib-canvas" width="640" height="360"></canvas>
                 </div>
 
-                <!-- Zone Editor List -->
                 <div class="zone-editor-pane" id="zone-editor-list">
                     <!-- Zone inputs dynamically populated -->
                 </div>
             </div>
 
-            <div style="display: flex; justify-content: space-between; align-items: center; padding-top: 10px; border-top: 1px solid #f0e6dd;">
-                <span style="font-size: 12px; color: var(--text-muted);">
-                    💡 <b>Tip:</b> Click any zone in the list to select it, then drag across the footage to map its chair.
+            <div class="modal-footer">
+                <span class="modal-tip">
+                    Select a zone on the right, then drag across the frame to map its boundary.
                 </span>
-                <div style="display: flex; gap: 12px;">
-                    <button class="btn-luxury" onclick="closeCalibrationModal()">Cancel</button>
-                    <button class="btn-luxury primary" onclick="saveCalibrationZones()">
-                        💾 Save & Apply Changes
+                <div class="toolbar-group">
+                    <button type="button" class="btn-secondary" onclick="closeCalibrationModal()">Cancel</button>
+                    <button type="button" class="btn-primary" onclick="saveCalibrationZones()">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
+                            <polyline points="17 21 17 13 7 13 7 21"></polyline>
+                            <polyline points="7 3 7 8 15 8"></polyline>
+                        </svg>
+                        <span>Save &amp; Apply</span>
                     </button>
                 </div>
             </div>
         </div>
     </div>
 
-    <footer>
-        Salon Intelligence Hub &copy; 2026 | Powered by Computer Vision & Space Analytics PoC
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+    <footer class="site-footer">
+        PB-TV &copy; 2026 &mdash; Real-Time Computer Vision &amp; Spatial Analytics
     </footer>
 
-    <!-- Client Script -->
     <script src="{{ url_for('static', filename='js/dashboard.js') }}?v={{ range(1, 10000) | random }}"></script>
 </body>
 </html>

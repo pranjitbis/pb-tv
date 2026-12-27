@@ -8,4 +8,6 @@ __pycache__/
 *.pyc
 *.onnx
 !models/*.onnx
+venv/
+.venv/
 
