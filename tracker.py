@@ -303,7 +303,7 @@ class SalonTracker:
         active_zones = self.get_active_zones()
         self.frame_counter += 1
 
-        results = self.model.track(frame, persist=True, imgsz=640, conf=0.12, iou=0.70, verbose=False)
+        results = self.model.track(frame, classes=[0], persist=True, imgsz=640, conf=0.22, iou=0.65, verbose=False)
         detected_service_zones = set()
         waiting_candidates = []
         detected_barbers = 0
@@ -633,10 +633,10 @@ class SalonTracker:
                     d["x1"] - 10 <= slot["cx"] <= d["x2"] + 10 and d["y1"] - 10 <= slot["cy"] <= d["y2"] + 10
                     for d in detections
                 )
-                if slot["hits"] >= 3:
-                    max_absence = 6.0 if is_occluded else 2.5
+                if slot["hits"] >= 2:
+                    max_absence = 2.0 if is_occluded else 1.5
                 else:
-                    max_absence = 1.0
+                    max_absence = 0.8
                 if (time.time() - slot.get("last_seen", slot["start_time"])) >= max_absence:
                     if slot["hits"] >= 3:
                         dur = time.time() - slot["start_time"]
@@ -758,13 +758,14 @@ class SalonTracker:
                 "total_clients": clients_count
             }
 
+        now_ts = time.time()
         waiting_queue = [
             {
                 "client_id": s.get("display_id", slot_id),
-                "duration": round(time.time() - s["start_time"], 1)
+                "duration": round(now_ts - s["start_time"], 1)
             }
             for slot_id, s in sorted(self.waiting_slots.items())
-            if s["hits"] >= 3
+            if s["hits"] >= 2 and (now_ts - s.get("last_seen", s["start_time"])) <= 1.5
         ]
         all_waits = list(self.wait_durations)
         for item in waiting_queue:
