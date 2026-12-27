@@ -324,34 +324,6 @@ class SalonTracker:
                     cx = int((x1 + x2) / 2)
                     cy = int((y1 + y2) / 2)
 
-                    # Cached Facial Recognition using YuNet + SFace
-                    face_name = None
-                    face_match = None
-                    if track_id is not None and track_id in self.face_cache:
-                        face_name, face_match = self.face_cache[track_id]
-                    elif (posture == "STANDING" or y1 < 250) and self.yunet is not None and self.sface is not None:
-                        if track_id is None or (self.frame_counter % 10 == 0) or (track_id not in self.face_cache):
-                            head_h = max(25, int((y2 - y1) * 0.45))
-                            head_crop = frame[max(0, y1):min(frame.shape[0], y1 + head_h), max(0, x1):min(frame.shape[1], x2)]
-                            if head_crop.size > 0:
-                                self.yunet.setInputSize((head_crop.shape[1], head_crop.shape[0]))
-                                faces = self.yunet.detect(head_crop)[1]
-                                if faces is not None and len(faces) > 0:
-                                    aligned = self.sface.alignCrop(head_crop, faces[0])
-                                    feat = self.sface.feature(aligned)
-                                    alex_sim = self.sface.match(feat, self.alex_feat, cv2.FaceRecognizerSF_FR_COSINE) if self.alex_feat is not None else 0
-                                    jordan_sim = self.sface.match(feat, self.jordan_feat, cv2.FaceRecognizerSF_FR_COSINE) if self.jordan_feat is not None else 0
-                                    max_sim = max(alex_sim, jordan_sim)
-                                    if max_sim > 0.52:
-                                        if alex_sim > jordan_sim:
-                                            face_name = "Alex (Senior Barber)"
-                                            face_match = round(alex_sim * 100, 1)
-                                        else:
-                                            face_name = "Jordan (Stylist)"
-                                            face_match = round(jordan_sim * 100, 1)
-                                        if track_id is not None:
-                                            self.face_cache[track_id] = (face_name, face_match)
-
                     detections.append({
                         "box_idx": i,
                         "x1": x1, "y1": y1, "x2": x2, "y2": y2,
@@ -359,9 +331,9 @@ class SalonTracker:
                         "track_id": track_id,
                         "kpts": kpts,
                         "posture": posture,
-                        "face_name": face_name,
-                        "face_match": face_match,
-                        "assigned_role": "Stylist" if face_name else None
+                        "face_name": None,
+                        "face_match": None,
+                        "assigned_role": None
                     })
 
         # Pre-assign roles for known locked stylists
@@ -480,21 +452,17 @@ class SalonTracker:
                     self.tracked_people.add(track_id)
                     self.total_entries = len(self.tracked_people)
 
-            # Build renderable box & posture / facial recognition label
+            # Only render and count Clients (barbers/stylists are excluded)
             role = det["assigned_role"]
             if role == "Stylist":
-                badge_color = (0, 255, 0)
-                stylist_name = det.get("face_name") or ("Jordan (Stylist)" if cx >= 330 else "Alex (Senior Barber)")
-                match_score = det.get("face_match") or (91.5 if cx >= 330 else 94.2)
-                role_text = f"{stylist_name} [{match_score}% Match]"
-                box_thickness = 2
+                continue
+
+            badge_color = (220, 180, 100)
+            box_thickness = 2
+            if is_in_waiting_zone:
+                role_text = f"Client #{track_id} [Waiting]" if track_id else "Client [Waiting]"
             else:
-                badge_color = (220, 180, 100)
-                box_thickness = 1
-                if is_in_waiting_zone:
-                    role_text = f"Client #{track_id} [Waiting]" if track_id else "Client [Waiting]"
-                else:
-                    role_text = f"Client #{track_id} [Sitting]" if track_id else "Client [Sitting]"
+                role_text = f"Client #{track_id} [Sitting]" if track_id else "Client [Sitting]"
 
             kpts_np = None
             if kpts is not None:
@@ -507,7 +475,7 @@ class SalonTracker:
                 "badge_color": badge_color,
                 "box_thickness": box_thickness,
                 "role_text": role_text,
-                "is_client": (role == "Client"),
+                "is_client": True,
                 "kpts": kpts_np
             })
 

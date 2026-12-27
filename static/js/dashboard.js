@@ -32,14 +32,12 @@ function updateDashboard() {
         .then(res => res.json())
         .then(data => {
             document.getElementById('entries-count').innerText = data.total_entries ?? 0;
-            document.getElementById('barber-count').innerText = data.active_barbers_count ?? 0;
             document.getElementById('load-factor').innerText = data.load_factor || "0%";
             document.getElementById('turnaround-rate').innerText = data.turnaround_rate || "0.0/hr";
 
             syncVideoDropdown(data.available_videos, data.current_video);
             renderStations(data.stations || data.chairs || {});
             renderWaitingLounge(data.waiting || { count: 0, avg_wait_time: 0, queue: [] });
-            renderStylists(data.barbers || {});
         })
         .catch(err => console.error("Error fetching dashboard data:", err));
 }
