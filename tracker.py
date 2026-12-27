@@ -227,9 +227,9 @@ class SalonTracker:
                 "name": "Station 02 (Styling Chair)",
                 "remarks": "Jordan - Blowdry & Coloring",
                 "type": "service",
-                "x1": 375,
+                "x1": 340,
                 "x2": 635,
-                "y1": 125,
+                "y1": 145,
                 "y2": 360
             }
             zones["waiting"] = {
@@ -356,8 +356,8 @@ class SalonTracker:
                     continue
                 zx1, zy1 = zinfo.get("x1", 0), zinfo.get("y1", 0)
                 zx2, zy2 = zinfo.get("x2", 0), zinfo.get("y2", 0)
-                # Seated bench clients are far in background (small height, sitting posture, feet near bench y2)
-                if zx1 <= cx <= zx2 and zy1 <= cy <= zy2 and box_h < 145 and y2 <= zy2 + 15 and det["posture"] == "SITTING":
+                # Seated bench clients are far in background (small height, feet near bench y2)
+                if zx1 <= cx <= zx2 and zy1 <= cy <= zy2 and box_h < 145 and y2 <= zy2 + 15:
                     det["assigned_role"] = "Client"
                     det["posture"] = "SITTING"
                     det["in_waiting"] = True
