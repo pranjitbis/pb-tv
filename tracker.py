@@ -229,7 +229,7 @@ class SalonTracker:
                 "type": "service",
                 "x1": 375,
                 "x2": 635,
-                "y1": 155,
+                "y1": 125,
                 "y2": 360
             }
             zones["waiting"] = {
@@ -238,7 +238,7 @@ class SalonTracker:
                 "type": "waiting",
                 "x1": 240,
                 "x2": 420,
-                "y1": 80,
+                "y1": 55,
                 "y2": 195
             }
         return zones
@@ -303,7 +303,7 @@ class SalonTracker:
         active_zones = self.get_active_zones()
         self.frame_counter += 1
 
-        results = self.model.track(frame, classes=[0], persist=True, imgsz=640, conf=0.22, iou=0.65, verbose=False)
+        results = self.model.track(frame, classes=[0], persist=True, imgsz=640, conf=0.14, iou=0.72, verbose=False)
         detected_service_zones = set()
         waiting_candidates = []
         detected_barbers = 0
@@ -362,6 +362,51 @@ class SalonTracker:
                     det["posture"] = "SITTING"
                     det["in_waiting"] = True
                     break
+
+        # Smart Face Fallback: if YuNet sees a human face in Waiting Lounge missed by YOLO (e.g. occluded), add it
+        if self.yunet is not None:
+            fh_img, fw_img = frame.shape[:2]
+            for zid, zinfo in active_zones.items():
+                ztype = zinfo.get("type", "service" if "station" in zid or "chair" in zid else "waiting")
+                if ztype != "waiting":
+                    continue
+                zx1 = max(0, zinfo.get("x1", 0))
+                zy1 = max(0, zinfo.get("y1", 0))
+                zx2 = min(fw_img, zinfo.get("x2", 0))
+                zy2 = min(fh_img, zinfo.get("y2", 0))
+                if zx2 - zx1 < 40 or zy2 - zy1 < 40:
+                    continue
+                crop = frame[zy1:zy2, zx1:zx2]
+                self.yunet.setInputSize((crop.shape[1], crop.shape[0]))
+                faces = self.yunet.detect(crop)[1]
+                if faces is None:
+                    continue
+                for face in faces:
+                    fx, fy, fw, fh = int(face[0]), int(face[1]), int(face[2]), int(face[3])
+                    fcx = zx1 + fx + fw // 2
+                    fcy = zy1 + fy + fh // 2
+                    already_tracked = any(
+                        (d["x1"] - 10 <= fcx <= d["x2"] + 10 and d["y1"] - 10 <= fcy <= d["y2"] + 10)
+                        for d in detections
+                    )
+                    if not already_tracked:
+                        half_w = max(18, int(fw * 1.4))
+                        sx1 = max(zx1, fcx - half_w)
+                        sx2 = min(zx2, fcx + half_w)
+                        sy1 = max(zy1, fcy - int(fh * 0.8))
+                        sy2 = min(zy2, fcy + int(fh * 5.2))
+                        detections.append({
+                            "box_idx": -1,
+                            "x1": sx1, "y1": sy1, "x2": sx2, "y2": sy2,
+                            "cx": fcx, "cy": (sy1 + sy2) // 2,
+                            "track_id": None,
+                            "kpts": None,
+                            "posture": "SITTING",
+                            "face_name": None,
+                            "face_match": None,
+                            "assigned_role": "Client",
+                            "in_waiting": True
+                        })
 
         # Resolve Stylist vs Client inside service zones using relative height & position ordering
         for zid, zinfo in active_zones.items():
